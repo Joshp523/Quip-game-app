@@ -1,4 +1,4 @@
--- QuipRash: rejoining, leaving mid-game, and the reigning champion.
+-- QuipRash: rejoining, leaving mid-game, the reigning champion, and prompt authors.
 -- Run once in Supabase: SQL Editor > New query > paste > Run. Safe to re-run.
 alter table qp_players add column if not exists away boolean not null default false;
 
@@ -17,3 +17,6 @@ grant select, insert, update on qp_champ to anon, authenticated;
 do $$ begin
   alter publication supabase_realtime add table qp_champ;
 exception when duplicate_object then null; end $$;
+
+-- Who wrote each prompt, by name, so nobody is handed their own prompt in later games.
+do $$ begin if to_regclass('qp_prompts') is not null then alter table qp_prompts add column if not exists author_name text; end if; end $$;

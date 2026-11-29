@@ -185,6 +185,14 @@ details.plist summary{cursor:pointer;list-style:revert}details.plist .cps{max-he
 .voters{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-top:10px;padding-top:10px;border-top:2px dashed rgba(0,0,0,.18);font-size:clamp(16px,1.7vw,28px)}
 .voters>span:first-child{font-size:clamp(14px,1.2vw,20px);color:#5b5880;width:100%}.voters.none{color:#5b5880;font-size:14px;font-style:italic}
 .vt{display:inline-flex;align-items:center;gap:6px;font-weight:700}
+#crop{position:fixed;inset:0;z-index:50;background:rgba(10,8,30,.78);display:flex;align-items:center;justify-content:center;padding:16px}
+#crop .cbx{background:var(--paper);color:var(--ink);border:4px solid var(--ink);border-radius:18px;box-shadow:8px 8px 0 var(--ink);padding:18px;max-width:340px;width:100%;text-align:center}
+#crop h2{margin:0 0 4px}#crop p{margin:0 0 12px;font-size:15px;color:#5b5880}
+#crop .cst{position:relative;margin:0 auto;border-radius:50%;overflow:hidden;border:4px solid var(--ink);touch-action:none;cursor:grab;background:#ddd}
+#crop .cst img{position:absolute;left:0;top:0;transform-origin:0 0;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
+#crop input[type=range]{width:100%;margin:14px 0}#crop .cbt{display:flex;gap:10px;justify-content:center}
+.card.co{border-color:var(--pink,#ff3d7f)}.card.co .colab{font-weight:800;margin:0 0 10px}.card.co .row2{display:flex;gap:10px;margin-bottom:10px}
+.card.co .btn.big{display:block;width:100%;margin:6px 0}.card.co details.set{margin-top:12px}
 </style>
 </head>
 <body>
@@ -351,6 +359,22 @@ const P = id => S.players.find(p => p.id === id) || {name:'?', score:0};
 // so people who join or leave mid-round take effect from the next round.
 const live = () => S.players.filter(p => !p.away);
 const inGame = () => { const r = S.room?.state.roster; return r ? S.players.filter(p => r.includes(p.id) && !p.away) : live(); };
+const isCo = () => S.role === 'player' && live()[0]?.id === S.me;
+// co-host actions re-read the room first, so a tap that races the laptop (or a second tap) can't advance twice
+async function co(fn, seen) {
+  const {data} = await sb.from('qp_rooms').select('*').eq('code', S.code).maybeSingle(); if (!data) return;
+  S.room = data; const k = data.state.phase + ':' + data.state.round + ':' + data.state.cur;
+  if (seen && seen !== k) return render(); // the game already moved on
+  await fn(); render();
+}
+const coKey = () => { const st = S.room.state; return st.phase + ':' + st.round + ':' + st.cur; };
+function coCard() {
+  const {lab, btn, timed, t, ph, st} = ctl(), k = coKey();
+  const tm = timed ? `<div class="row2"><button class="btn" onclick="co(()=>T('${t.running ? 'pause' : 'start'}'))">${t.running ? 'Pause' : (t.rem > 0 && t.rem < t.total ? 'Resume' : 'Start timer')}</button><button class="btn" onclick="co(()=>T('add',15000))">+15s</button></div>` : '';
+  const kick = ph === 'lobby' ? `<div class="chips" style="--pn:${S.players.length}">${S.players.filter(p => p.id !== S.me).map(p => `<span class="chip tile${p.away ? ' away' : ''}">${av(p, 56)}<span>${esc(p.name)} <a href="#" onclick="if(confirm('Remove ${esc(p.name).replace(/'/g, '')}?'))kick('${p.id}');return false" title="Remove" style="color:var(--ink)">×</a></span></span>`).join('')}</div>` : '';
+  const sets = ph === 'lobby' ? `<details class="set" ${S.setOpen ? 'open' : ''} ontoggle="S.setOpen=this.open"><summary class="btn">Game settings</summary>${rulesUI()}</details>` : '';
+  return `<div class="card co"><h2>Host controls</h2><p class="colab">${esc(lab)}</p>${tm}<button class="btn pink big" onclick="co(next,'${k}')">${btn}</button>${ph === 'voting' && !st.tb ? `<button class="btn" onclick="co(skip,'${k}')">Skip matchup</button>` : ''}${kick}${sets}</div>`;
+}
 const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const isChamp = p => S.champ && sameName(S.champ.name, p?.name);
 const crown = p => isChamp(p) ? '<span class="crown" title="Reigning champion">👑</span>' : '';
@@ -440,8 +464,44 @@ async function create() {
 function picPrev() { return S.pic ? `<img class="av" style="width:96px;height:96px" src="${S.pic}" alt="Your photo">` : ''; }
 async function pickPic(inp) {
   const f = inp.files[0]; inp.value = ''; if (!f) return;
-  try { S.pic = await shrink(f); } catch { return alert('Couldn’t read that photo. Try a different one.'); }
-  showPic();
+  cropPic(f);
+}
+// ---------- photo cropper: drag to move, pinch or slide to zoom, inside the circle that becomes the face ----------
+function cropPic(file) {
+  const url = URL.createObjectURL(file), im = new Image();
+  im.onerror = () => { URL.revokeObjectURL(url); alert('Couldn’t read that photo. Try a different one.'); };
+  im.onload = () => {
+    const D = 280, w = im.naturalWidth, h = im.naturalHeight, min = D / Math.min(w, h), C = {s:min, x:(D - w * min) / 2, y:(D - h * min) / 2};
+    const el = document.createElement('div'); el.id = 'crop';
+    el.innerHTML = `<div class="cbx"><h2>Center your face</h2><p>Drag to move. Pinch or use the slider to zoom.</p><div class="cst" style="width:${D}px;height:${D}px"><img src="${url}" alt="" draggable="false"></div>
+<input type="range" min="1" max="4" step=".01" value="1" aria-label="Zoom"><div class="cbt"><button class="btn" data-x>Cancel</button><button class="btn teal" data-ok>Use photo</button></div></div>`;
+    document.body.appendChild(el);
+    const img = el.querySelector('img'), st = el.querySelector('.cst'), rg = el.querySelector('input');
+    img.style.width = w + 'px'; img.style.height = h + 'px';
+    const clamp = () => { C.x = Math.min(0, Math.max(D - w * C.s, C.x)); C.y = Math.min(0, Math.max(D - h * C.s, C.y)); };
+    const draw = () => { clamp(); img.style.transform = `translate(${C.x}px,${C.y}px) scale(${C.s})`; };
+    const zoom = (ns, cx = D / 2, cy = D / 2) => { ns = Math.min(min * 4, Math.max(min, ns)); C.x = cx - (cx - C.x) * ns / C.s; C.y = cy - (cy - C.y) * ns / C.s; C.s = ns; rg.value = C.s / min; draw(); };
+    const pts = new Map(); let last = null;
+    st.addEventListener('pointerdown', e => { st.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); last = null; });
+    st.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId)) return; const old = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+      if (pts.size === 1) { C.x += e.clientX - old[0]; C.y += e.clientY - old[1]; draw(); }
+      else { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), r = st.getBoundingClientRect(); if (last) zoom(C.s * d / last, (a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top); last = d; }
+    });
+    const up = e => { pts.delete(e.pointerId); last = null; }; st.addEventListener('pointerup', up); st.addEventListener('pointercancel', up);
+    st.addEventListener('wheel', e => { e.preventDefault(); const r = st.getBoundingClientRect(); zoom(C.s * (e.deltaY < 0 ? 1.08 : 1 / 1.08), e.clientX - r.left, e.clientY - r.top); }, {passive:false});
+    rg.oninput = () => zoom(min * rg.value);
+    const close = () => { el.remove(); URL.revokeObjectURL(url); };
+    el.querySelector('[data-x]').onclick = close;
+    el.querySelector('[data-ok]').onclick = () => {
+      const px = 256, c = document.createElement('canvas'), x = c.getContext('2d'); c.width = c.height = px; x.imageSmoothingQuality = 'high'; x.fillStyle = '#fff'; x.fillRect(0, 0, px, px);
+      x.drawImage(im, -C.x / C.s, -C.y / C.s, D / C.s, D / C.s, 0, 0, px, px);
+      let q = .8, out; do { out = c.toDataURL('image/jpeg', q); q -= .1; } while (out.length > 32000 && q > .3);
+      S.pic = out; close(); showPic();
+    };
+    draw();
+  };
+  im.src = url;
 }
 function clearPic() { S.pic = null; showPic(); }
 function showPic() { $('#pv').innerHTML = picPrev(); $('#pclr').hidden = !S.pic; }
@@ -496,9 +556,19 @@ function orderedQueue() {
   const all = poolTexts(), used = S.room.state.used || [], seen = new Set(used), fresh = all.filter(t => !seen.has(t));
   return [...(S.room.settings.shuffle ? shuf(fresh) : fresh), ...used.filter(t => all.includes(t))];
 }
+// who wrote a prompt: by player id (this room) or by name (prompts written in earlier games)
+const wroteIt = (text, pids) => S.prompts.some(p => p.text === text && pids.some(id => p.author === id || (p.author_name && sameName(p.author_name, P(id).name))));
+function takeFor(q, pids) { // first prompt in the queue that nobody in this matchup wrote
+  let j = q.findIndex(t => !wroteIt(t, pids)); if (j < 0) j = 0;
+  return q.splice(j, 1)[0];
+}
 function buildRound(queue) {
   const s = S.room.settings, ps = shuf(live().map(p => p.id)), n = ps.length, c = s.perRound || (s.mode === 'all' ? 4 : n); let q = [...queue]; const ms = [];
-  for (let i = 0; i < c; i++) { if (!q.length) q = shuf(S.pool || poolTexts()); ms.push({prompt:q.shift(), pids:n === 2 || s.mode === 'all' ? ps : [ps[i % n], ps[(i + 1) % n]]}); }
+  for (let i = 0; i < c; i++) {
+    const pids = n === 2 || s.mode === 'all' ? ps : [ps[i % n], ps[(i + 1) % n]];
+    if (!q.length || q.every(t => wroteIt(t, pids))) q = [...q, ...shuf(S.pool || poolTexts()).filter(t => !q.includes(t))];
+    ms.push({prompt:takeFor(q, pids), pids});
+  }
   return {ms, q};
 }
 function startRound(round, queue) {
@@ -538,7 +608,7 @@ async function reveal() {
 const tieFirst = () => { const ps = [...live()].sort((a, b) => b.score - a.score); return ps.length > 1 && ps[0].score === ps[1].score; };
 function startTB() { // sudden death: everybody plays one prompt, winner takes all
   const st = S.room.state, s = S.room.settings; let q = [...(st.queue || [])]; if (!q.length) q = shuf(S.pool || poolTexts());
-  const tbPrompt = q.shift();
+  const tbPrompt = takeFor(q.length ? q : shuf(S.pool || poolTexts()), live().map(p => p.id));
   const who = live().map(p => p.id);
   return setState({phase:'answering', tb:true, roster:who, round:st.round + 1, matchups:[{prompt:tbPrompt, pids:who}], queue:q, used:markUsed([tbPrompt]), cur:0, timer:mkT(s.answerSecs, s.autoStart)});
 }
@@ -628,9 +698,10 @@ function auto() {
   Promise.resolve(next()).catch(() => {}).finally(() => { S.busy = false; });
 }
 async function addPrompts(lines, author) {
-  const rows = lines.map(t => t.trim()).filter(Boolean).map(text => ({text, added_in:S.code, author}));
+  const rows = lines.map(t => t.trim()).filter(Boolean).map(text => ({text, added_in:S.code, author, ...(author !== 'host' && P(author).name !== '?' ? {author_name:P(author).name} : {})}));
   if (!rows.length) return;
-  const {data, error} = await sb.from('qp_prompts').insert(rows).select();
+  let {data, error} = await sb.from('qp_prompts').insert(rows).select();
+  if (error && /author_name/.test(error.message)) ({data, error} = await sb.from('qp_prompts').insert(rows.map(({author_name, ...r}) => r)).select());
   if (error) return alert('Couldn’t save the prompt: ' + error.message + '\n\nHave you run the latest schema.sql?');
   data.forEach(x => upsert(S.prompts, x)); render();
 }
@@ -685,11 +756,15 @@ const home = () => `<main class="wrap">
 
 const timerUI = t => `<div class="timer"><b data-t class="clock"></b><button class="btn" onclick="T('${t.running ? 'pause' : 'start'}')">${t.running ? 'Pause' : (t.rem > 0 && t.rem < t.total ? 'Resume' : 'Start')}</button><button class="btn" onclick="T('add',15000)">+15s</button></div>`;
 
-function hostView() {
+function ctl() {
   const r = S.room, st = r.state, s = r.settings, t = st.timer, ph = st.phase, n = st.matchups?.length;
   const timed = t && t.on && ph !== 'lobby' && ph !== 'final', mm = !st.tb && mult() > 1 ? ` (×${mult()} points)` : '';
   const lab = {lobby:'Lobby', answering:st.tb ? 'Sudden-death tiebreaker: everybody write!' : `Round ${st.round}${mm}: write your answers`, voting:st.tb ? 'Tiebreaker: vote!' : `Round ${st.round}${mm}: matchup ${st.cur + 1} of ${n}`, reveal:'Results', scores:`Scores after round ${st.round}`, final:'Final results'}[ph];
   const btn = {lobby:'Start game', answering:'Skip to voting', voting:'Reveal now', reveal:st.tb ? 'Skip to winner' : st.cur + 1 < n ? 'Skip to next matchup' : 'Skip to scores', scores:st.round < s.rounds ? 'Skip to next round' : 'Skip ahead', final:'Play again: back to the lobby'}[ph];
+  return {lab, btn, timed, t, ph, st};
+}
+function hostView() {
+  const {lab, btn, timed, t, ph, st} = ctl();
   return `<div class="hostroot"><header class="bar"><div class="code">${S.code}</div><div class="lab">${lab}</div>${timed ? timerUI(t) : ''}<button class="btn" onclick="toggleSay()" title="Announcer on/off" aria-label="Announcer on/off">${SAY.on() ? '🗣️' : '🤐'}</button><button class="btn" onclick="toggleMusic()" title="Music on/off" aria-label="Music on/off">${MU.on ? '🔊' : '🔇'}</button></header>
 <main class="stage">${stage()}</main>
 <footer class="bar"><button class="btn pink big" onclick="next()">${btn}</button>${ph === 'voting' && !st.tb ? '<button class="btn" onclick="skip()">Skip matchup</button>' : ''}<span style="flex:1"></span><button class="btn" onclick="endRoom()">End room</button></footer></div>`;
@@ -703,6 +778,14 @@ function stage() {
   if (ph === 'voting' || ph === 'reveal') return duel(m, ph === 'reveal');
   return (ph === 'scores' && st.round >= s.rounds && tieFirst() ? '<h1 class="prompt">TIE FOR FIRST!<br>Sudden-death round next…</h1>' : '') + board(ph === 'final');
 }
+function rulesUI() {
+  const s = S.room.settings;
+  const num = (k, l) => `<label>${l}<input type="number" min="0" id="s_${k}" value="${s[k] ?? DEF[k]}" onchange="saveS()"></label>`;
+  const chk = (k, l) => `<label><input type="checkbox" id="s_${k}" ${(s[k] ?? DEF[k]) ? 'checked' : ''} onchange="saveS()">${l}</label>`;
+  return `<div class="card" style="margin-top:14px"><h2>Timers & rules</h2><div class="grid">${num('answerSecs', 'Answer time (sec, 0 = no timer)')}${num('voteSecs', 'Vote time (sec, 0 = no timer)')}${num('revealSecs', 'Results screen (sec)')}${num('scoreSecs', 'Scoreboard (sec)')}${num('rounds', 'Rounds')}${num('perRound', 'Matchups per round (0 = automatic: everyone answers exactly 2)')}${num('pts', 'Points per vote')}${num('bonus', 'Sweep bonus')}${num('maxLen', 'Max answer length')}
+<label>Mode<select id="s_mode" onchange="saveS()"><option value="duel" ${s.mode === 'duel' ? 'selected' : ''}>Duel: two players per prompt</option><option value="all" ${s.mode === 'all' ? 'selected' : ''}>Free-for-all: everyone answers</option></select></label></div>
+${chk('auto', 'Auto-advance (the game runs itself; you can pause or skip)')}${chk('autoStart', 'Start the timer automatically each phase')}${chk('shuffle', 'Shuffle prompt order')}</div>`;
+}
 function lobby() {
   const s = S.room.settings, d = S.draft;
   const num = (k, l) => `<label>${l}<input type="number" min="0" id="s_${k}" value="${s[k] ?? DEF[k]}" onchange="saveS()"></label>`;
@@ -713,9 +796,7 @@ function lobby() {
 ${champLine()}<div class="two" style="margin-top:20px"><div class="card"><h2>Players (${live().length})</h2>${live().length === 2 ? '<p>Two players: head-to-head mode! You each answer every prompt, then rate each other’s answers from 1 to 5.</p>' : ''}<div class="chips" style="--pn:${S.players.length}">${S.players.map(p => `<span class="chip tile${p.away ? ' away' : ''}">${av(p, 96)}<span>${crown(p)}${esc(p.name)}${p.away ? ' (left)' : ''} <a href="#" onclick="kick('${p.id}');return false" title="Remove" style="color:var(--ink)">×</a></span></span>`).join('') || 'Waiting for players…'}</div></div>
 <div class="card"><h2>Prompts (${S.prompts.length})</h2>${S.pErr ? `<p><b>Can’t load prompts:</b> ${esc(S.pErr)}. Run the latest schema.sql in Supabase.</p>` : ''}<div class="cps">${rows || '<p>No prompts yet. Add some below.</p>'}</div>${S.prompts.some(fresh) ? `<button class="btn" onclick="S.reveal=!S.reveal;render()">${S.reveal ? 'Hide' : 'Reveal'} custom prompts</button> ` : ''}<textarea id="hp" rows="2" placeholder="Add prompts, one per line" oninput="S.draft.hp=this.value">${esc(d.hp ?? '')}</textarea><button class="btn teal" onclick="hostAdd()">Add</button><p style="font-size:14px;color:#5b5880;margin:8px 0 0">Prompts are saved permanently and reused in every game. × deletes one for good, including the starter prompts. Prompts players add during this game stay hidden until you reveal them.</p></div></div>
 <details class="set" ${S.setOpen ? 'open' : ''} ontoggle="S.setOpen=this.open"><summary class="btn">Game settings</summary>
-<div class="card" style="margin-top:14px"><h2>Timers & rules</h2><div class="grid">${num('answerSecs', 'Answer time (sec, 0 = no timer)')}${num('voteSecs', 'Vote time (sec, 0 = no timer)')}${num('revealSecs', 'Results screen (sec)')}${num('scoreSecs', 'Scoreboard (sec)')}${num('rounds', 'Rounds')}${num('perRound', 'Matchups per round (0 = automatic: everyone answers exactly 2)')}${num('pts', 'Points per vote')}${num('bonus', 'Sweep bonus')}${num('maxLen', 'Max answer length')}
-<label>Mode<select id="s_mode" onchange="saveS()"><option value="duel" ${s.mode === 'duel' ? 'selected' : ''}>Duel: two players per prompt</option><option value="all" ${s.mode === 'all' ? 'selected' : ''}>Free-for-all: everyone answers</option></select></label></div>
-${chk('auto', 'Auto-advance (the game runs itself; you can pause or skip)')}${chk('autoStart', 'Start the timer automatically each phase')}${chk('shuffle', 'Shuffle prompt order')}</div>
+${rulesUI()}
 ${quipsUI()}${musicUI()}${sayUI()}</details>`;
 }
 function votesIn() { return `${vcount()} of ${vneed()}`; }
@@ -745,13 +826,13 @@ function board(final) {
 function playerView() {
   if (!S.players.some(p => p.id === S.me)) return `<main class="wrap"><div class="card"><h2>You’re not in this game</h2><p>The host removed you. Join again with your name and the code.</p><button class="btn teal" onclick="ls('qp_me_'+S.code,'');leave()">OK</button></div></main>`;
   const st = S.room.state, ph = st.phase, me = P(S.me), t = st.timer, lm = lockMsg(); let b = '';
-  const benched = (ph === 'answering' || ph === 'voting') && st.roster && !st.roster.includes(S.me);
+  const benched = (ph === 'answering' || ph === 'voting') && st.roster && !st.roster.includes(S.me), coc = isCo() ? coCard() : '';
   const head = `<header class="bar"><div class="lab" style="display:flex;align-items:center;gap:10px">${av(me, 38)}${crown(me)}${esc(me.name)}</div><div class="lab" style="text-align:right">${me.score} pts</div>${t && t.on && (ph === 'answering' || ph === 'voting') ? '<b data-t class="clock"></b>' : ''}</header>`;
   if (ph === 'lobby') {
     const mine = S.prompts.filter(p => p.author === S.me && p.added_in === S.code);
     const fresh = p => p.added_in === S.code && p.author !== 'host' && p.author !== S.me; // other players' new prompts stay secret
     const all = [...S.prompts].reverse().map(p => `<div class="cp"><span>${fresh(p) ? '*'.repeat(Math.min(36, Math.max(6, p.text.length))) : esc(p.text)}</span><a href="#" onclick="delPrompt('${p.id}', true);return false" title="Delete permanently" aria-label="Delete prompt" style="color:var(--ink)">×</a></div>`).join('');
-    b = `${champLine()}<div class="card"><h2>You’re in!</h2><p>Waiting for the host to start the game.</p></div><details class="card plist" ${S.plOpen ? 'open' : ''} ontoggle="S.plOpen=this.open"><summary><h2 style="display:inline">All prompts (${S.prompts.length})</h2></summary><p style="color:#5b5880;font-size:15px">× deletes a prompt for good, from this game and every future one.</p><div class="cps">${all || '<p>None yet.</p>'}</div></details><div class="card"><h2>Add your own prompts</h2><p style="color:#5b5880">Make up questions for the game. Add as many as you like. The host won’t see them until it’s time, and they’re saved for future games.</p><input id="cp" maxlength="120" placeholder="e.g. The worst thing to name a boat" value="${esc(S.draft.cp ?? '')}" oninput="S.draft.cp=this.value" onkeydown="if(event.key==='Enter')addCP()"><button class="btn teal" onclick="addCP()">Add prompt</button><p>${mine.length} added${mine.length ? ':' : ''}</p>${mine.map(p => `<div class="cp"><span>${esc(p.text)}</span><a href="#" onclick="delPrompt('${p.id}');return false" title="Remove" style="color:var(--ink)">×</a></div>`).join('')}</div>`;
+    b = `${champLine()}<div class="card"><h2>You’re in!</h2><p>${isCo() ? 'You joined first, so you can run the game from here too.' : 'Waiting for the host to start the game.'}</p></div><details class="card plist" ${S.plOpen ? 'open' : ''} ontoggle="S.plOpen=this.open"><summary><h2 style="display:inline">All prompts (${S.prompts.length})</h2></summary><p style="color:#5b5880;font-size:15px">× deletes a prompt for good, from this game and every future one.</p><div class="cps">${all || '<p>None yet.</p>'}</div></details><div class="card"><h2>Add your own prompts</h2><p style="color:#5b5880">Make up questions for the game. Add as many as you like. The host won’t see them until it’s time, and they’re saved for future games.</p><input id="cp" maxlength="120" placeholder="e.g. The worst thing to name a boat" value="${esc(S.draft.cp ?? '')}" oninput="S.draft.cp=this.value" onkeydown="if(event.key==='Enter')addCP()"><button class="btn teal" onclick="addCP()">Add prompt</button><p>${mine.length} added${mine.length ? ':' : ''}</p>${mine.map(p => `<div class="cp"><span>${esc(p.text)}</span><a href="#" onclick="delPrompt('${p.id}');return false" title="Remove" style="color:var(--ink)">×</a></div>`).join('')}</div>`;
   }
   if (ph === 'answering') {
     const mine = st.matchups.map((m, i) => [m, i]).filter(([m]) => m.pids.includes(S.me));
@@ -771,7 +852,7 @@ function playerView() {
   if (benched) b = `<div class="card"><h2>You’re in!</h2><p>This round is already underway. You’ll jump in at the start of the next one.</p></div>`;
   if (ph === 'reveal') b = duel(st.matchups[st.cur], true);
   if (ph === 'scores' || ph === 'final') b = board(ph === 'final');
-  return head + `<main class="wrap">${b}<p style="text-align:center;margin:26px 0 10px"><a href="#" onclick="leaveGame();return false" style="color:inherit;opacity:.75">Leave game</a></p></main>`;
+  return head + `<main class="wrap">${ph === 'answering' || ph === 'voting' ? b + coc : coc + b}<p style="text-align:center;margin:26px 0 10px"><a href="#" onclick="leaveGame();return false" style="color:inherit;opacity:.75">Leave game</a></p></main>`;
 }
 
 // ---------- boot ----------

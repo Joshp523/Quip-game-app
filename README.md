@@ -29,6 +29,12 @@ Just two of you? It switches to head-to-head mode automatically.
 
 **Dropped out? Walk right back in.** Rejoin with the same name and code, any time, and you're the same player with the same score. No ghosts.
 
+**A co-host in your pocket.** The first player to join gets the host's controls on their phone: start, pause, add time, skip and play again.
+
+**Your face, framed your way.** Drag and pinch your photo to center it in the circle.
+
+**No grading your own homework.** Nobody is ever handed a prompt they wrote.
+
 **Late arrivals and early exits.** Join mid-game and you're in from the next round. Tap **Leave game** and you sit out from the next round.
 
 **A crown that carries over.** The winner reigns until someone takes the title, with a 👑 by their name and a count of wins in a row.
