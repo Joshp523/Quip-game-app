@@ -262,6 +262,63 @@ async function pickTrack(inp) {
   musicStop(); await musicStart(); render();
 }
 async function useBuiltin(del) { if (del) { await idb('del', 'track'); ls('qp_track_name', ''); if (MU.url) { URL.revokeObjectURL(MU.url); MU.url = null; } } MU.list = null; ls('qp_music', 'builtin'); ls('qp_mute', '0'); musicStop(); musicStart(); render(); }
+
+// ---------- announcer: reads prompts and answers aloud on the host screen ----------
+const SAY = {on:() => ls('qp_say') !== '0', key:null, q:[], v:null};
+const pickVoice = () => {
+  const vs = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)), want = ls('qp_voice');
+  if (want) { const w = vs.find(v => v.name === want); if (w) return w; }
+  // the clearest, least robotic voices first
+  const rank = v => [/premium|enhanced|natural|neural/i, /^Google UK English Male/, /^Daniel/, /^Google US English/, /^Samantha/, /Microsoft (Guy|Aria|Ryan|Jenny)/, /^Alex$/].findIndex(r => r.test(v.name));
+  return vs.sort((a, b) => ((rank(a) + 1 || 99) - (rank(b) + 1 || 99)))[0] || null;
+};
+const pick = a => a[Math.random() * a.length | 0];
+function duck(on) { const v = vol() * (on ? .25 : 1); if (MU.el) MU.el.volume = v; if (MU.master) MU.master.gain.value = v; }
+function say(lines) { // lines: strings, or numbers for a pause in ms
+  if (!('speechSynthesis' in window) || !SAY.on()) return;
+  speechSynthesis.cancel(); const v = SAY.v || (SAY.v = pickVoice()), id = Symbol(); SAY.id = id;
+  const run = i => {
+    if (SAY.id !== id) return; if (i >= lines.length) return duck(false);
+    const l = lines[i]; if (typeof l === 'number') return setTimeout(() => run(i + 1), l);
+    const u = new SpeechSynthesisUtterance(l.t ?? l); if (v) u.voice = v;
+    u.rate = l.r ?? .98; u.pitch = l.p ?? 1.05; u.volume = 1;
+    u.onend = u.onerror = () => run(i + 1); duck(true); speechSynthesis.speak(u);
+  };
+  run(0);
+}
+function toggleSay() { ls('qp_say', SAY.on() ? '0' : '1'); if (!SAY.on()) { speechSynthesis.cancel(); SAY.id = null; duck(false); } else say([pick(['Your announcer is back!', 'Hello again!'])]); render(); }
+// what to say, once per screen
+function announce() {
+  if (S.role !== 'host' || !S.room || !SAY.on() || !('speechSynthesis' in window)) return;
+  const st = S.room.state, ph = st.phase, k = ph + ':' + st.round + ':' + st.cur + ':' + (st.tb ? 1 : 0);
+  if (k === SAY.key) return; SAY.key = k;
+  const m = st.matchups?.[st.cur], txt = id => (ans(st.cur, id)?.text || '').trim();
+  const prompt = p => ({t:String(p).replace(/_{2,}/g, ' blank '), r:.92, p:1.1}); // fill-in-the-blank lines read as "blank"
+  if (ph === 'answering') return say(st.tb ? [{t:'Sudden death!', p:.8, r:.9}, 400, 'Everybody writes. Winner takes all!']
+    : st.round === 1 ? [pick(['Phones out, everybody!', 'Let the rashness begin!', 'Welcome, welcome, to Quip Rash!']), 300, 'Write your answers now.']
+    : [`Round ${st.round}!`, 300, `Everything is worth ${mult() === 2 ? 'double' : 'triple'}.`, pick(['No pressure.', 'Make it count.', 'Dig deep.'])]);
+  if (ph === 'voting' && m) {
+    const as = m.pids.map(txt), lines = [pick(['Okay.', 'Next up.', 'Here we go.', 'Ooh, this one.']), 250, prompt(m.prompt), 700];
+    as.forEach((a, i) => { lines.push({t:a || 'nothing at all', r:.95, p:i % 2 ? .95 : 1.15}, 600); if (i < as.length - 1) lines.push({t:as.length === 2 ? 'or' : 'next', r:.9, p:.9}, 450); });
+    lines.push(pick(['Vote now!', 'Which is funnier?', 'You decide. Vote!', 'Pick your favorite!']));
+    return say(lines);
+  }
+  if (ph === 'reveal' && m?.res) {
+    const r = m.res, ids = [...m.pids].sort((a, b) => r.votes[b] - r.votes[a]), top = ids[0], tie = ids.length > 1 && r.votes[ids[1]] === r.votes[top];
+    const n = r.votes[top], unit = st.rate ? (n === 1 ? 'star' : 'stars') : (n === 1 ? 'vote' : 'votes');
+    if (!n) return say([pick(['Nobody voted. Brutal.', 'Zero votes. Ouch, all around.'])]);
+    if (tie) return say([pick(['It’s a tie!', 'Dead even!']), 250, `${P(ids[0]).name} and ${P(ids[1]).name}, ${n} ${unit} each.`]);
+    return say([r.ql === top ? {t:pick(['Sweep!', 'Total sweep!', 'Clean sweep!']), p:1.25, r:1.05} : pick(['And the winner is', 'Taking this one']), 200, `${P(top).name}!`, 200, `${n} ${unit}.`]);
+  }
+  if (ph === 'scores') { const ps = [...live()].sort((a, b) => b.score - a.score); return ps[0] && say([`After round ${st.round},`, `${ps[0].name} is in the lead with ${ps[0].score} points.`]); }
+  if (ph === 'final') { const w = st.champ ? P(st.champ) : [...live()].sort((a, b) => b.score - a.score)[0]; return w && say([{t:'Ladies and gentlemen!', p:.95}, 300, `${w.name} takes gold!`, 300, pick(['Long live the champion!', 'All hail the champion!', 'Bow down, everyone.'])]); }
+  if (ph === 'lobby') { SAY.key = k; }
+}
+const sayUI = () => { const vs = ('speechSynthesis' in window) ? speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)) : [], cur = SAY.v || pickVoice();
+  return `<div class="card"><h2>Announcer</h2><p style="font-size:15px;color:#5b5880">Reads each prompt and its answers aloud before voting, then calls the winner. The music dips while it talks.</p>
+<label><input type="checkbox" ${SAY.on() ? 'checked' : ''} onchange="toggleSay()"> Announcer on</label>
+${vs.length ? `<label>Voice<select onchange="ls('qp_voice',this.value);SAY.v=null;SAY.v=pickVoice();say(['Hi! This is how I sound.'])">${vs.map(v => `<option ${cur && v.name === cur.name ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>` : ''}
+<button class="btn" onclick="say(['Testing, testing.', 300, {t:'The worst thing to name a boat', r:.92, p:1.1}, 600, {t:'The Unsinkable Two', p:1.15}, 450, 'or', 450, {t:'Titanic Too', p:.95}, 600, 'Vote now!'])">Test the voice</button></div>`; };
 const musicUI = () => { const c = ls('qp_music') === 'custom' && ls('qp_track_name'); return `<div class="card"><h2>Background music</h2><p>Now playing: <b>${c ? esc(ls('qp_track_name')) : 'Scott Joplin rags (The Entertainer, Ragtime Dance, Solace)'}</b></p>
 <input type="file" id="mfile" accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.wav,.flac" hidden onchange="pickTrack(this)"><button class="btn" onclick="$('#mfile').click()">Choose your own track</button> ${c ? '<button class="btn" onclick="useBuiltin(true)">Back to built-in music</button>' : ''}
 <label style="margin-top:12px">Volume<input type="range" min="0" max="1" step=".05" value="${vol()}" oninput="setVol(this.value)"></label>
@@ -324,7 +381,7 @@ function tick() {
   const t = S.room?.state.timer;
   document.querySelectorAll('[data-t]').forEach(e => e.textContent = t && t.on ? fmt(rem(t)) : '');
   const o = open(); if (o !== S.o) { S.o = o; render(); }
-  if (S.role === 'host') auto(); else if (S.role === 'player') watchDrafts();
+  if (S.role === 'host') { auto(); announce(); } else if (S.role === 'player') watchDrafts();
 }
 
 // ---------- data ----------
@@ -633,7 +690,7 @@ function hostView() {
   const timed = t && t.on && ph !== 'lobby' && ph !== 'final', mm = !st.tb && mult() > 1 ? ` (×${mult()} points)` : '';
   const lab = {lobby:'Lobby', answering:st.tb ? 'Sudden-death tiebreaker: everybody write!' : `Round ${st.round}${mm}: write your answers`, voting:st.tb ? 'Tiebreaker: vote!' : `Round ${st.round}${mm}: matchup ${st.cur + 1} of ${n}`, reveal:'Results', scores:`Scores after round ${st.round}`, final:'Final results'}[ph];
   const btn = {lobby:'Start game', answering:'Skip to voting', voting:'Reveal now', reveal:st.tb ? 'Skip to winner' : st.cur + 1 < n ? 'Skip to next matchup' : 'Skip to scores', scores:st.round < s.rounds ? 'Skip to next round' : 'Skip ahead', final:'Play again: back to the lobby'}[ph];
-  return `<div class="hostroot"><header class="bar"><div class="code">${S.code}</div><div class="lab">${lab}</div>${timed ? timerUI(t) : ''}<button class="btn" onclick="toggleMusic()" title="Music on/off" aria-label="Music on/off">${MU.on ? '🔊' : '🔇'}</button></header>
+  return `<div class="hostroot"><header class="bar"><div class="code">${S.code}</div><div class="lab">${lab}</div>${timed ? timerUI(t) : ''}<button class="btn" onclick="toggleSay()" title="Announcer on/off" aria-label="Announcer on/off">${SAY.on() ? '🗣️' : '🤐'}</button><button class="btn" onclick="toggleMusic()" title="Music on/off" aria-label="Music on/off">${MU.on ? '🔊' : '🔇'}</button></header>
 <main class="stage">${stage()}</main>
 <footer class="bar"><button class="btn pink big" onclick="next()">${btn}</button>${ph === 'voting' && !st.tb ? '<button class="btn" onclick="skip()">Skip matchup</button>' : ''}<span style="flex:1"></span><button class="btn" onclick="endRoom()">End room</button></footer></div>`;
 }
@@ -659,7 +716,7 @@ ${champLine()}<div class="two" style="margin-top:20px"><div class="card"><h2>Pla
 <div class="card" style="margin-top:14px"><h2>Timers & rules</h2><div class="grid">${num('answerSecs', 'Answer time (sec, 0 = no timer)')}${num('voteSecs', 'Vote time (sec, 0 = no timer)')}${num('revealSecs', 'Results screen (sec)')}${num('scoreSecs', 'Scoreboard (sec)')}${num('rounds', 'Rounds')}${num('perRound', 'Matchups per round (0 = automatic: everyone answers exactly 2)')}${num('pts', 'Points per vote')}${num('bonus', 'Sweep bonus')}${num('maxLen', 'Max answer length')}
 <label>Mode<select id="s_mode" onchange="saveS()"><option value="duel" ${s.mode === 'duel' ? 'selected' : ''}>Duel: two players per prompt</option><option value="all" ${s.mode === 'all' ? 'selected' : ''}>Free-for-all: everyone answers</option></select></label></div>
 ${chk('auto', 'Auto-advance (the game runs itself; you can pause or skip)')}${chk('autoStart', 'Start the timer automatically each phase')}${chk('shuffle', 'Shuffle prompt order')}</div>
-${quipsUI()}${musicUI()}</details>`;
+${quipsUI()}${musicUI()}${sayUI()}</details>`;
 }
 function votesIn() { return `${vcount()} of ${vneed()}`; }
 // who voted for an answer (or, head-to-head, who rated it), shown on the results screen
@@ -720,7 +777,8 @@ function playerView() {
 // ---------- boot ----------
 draw();
 const h = location.hash.slice(1).toUpperCase();
-['pointerdown', 'keydown'].forEach(e => addEventListener(e, () => { if (S.role === 'host') musicStart(); }, true));
+['pointerdown', 'keydown'].forEach(e => addEventListener(e, () => { if (S.role === 'host') { musicStart(); if (!SAY.primed && 'speechSynthesis' in window) { SAY.primed = 1; speechSynthesis.speak(new SpeechSynthesisUtterance('')); } } }, true));
+if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => { SAY.v = null; if (S.setOpen) render(); };
 if (h && ls('qp_host') === h) enter(h, 'host');
 else if (h && ls('qp_me_' + h)) enter(h, 'player', ls('qp_me_' + h));
 </script>

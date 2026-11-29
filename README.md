@@ -12,7 +12,7 @@ QuipRash is a comic-book party game for any group with phones. The host puts the
 
 1. **Create a room** on the big screen. Friends type the code on their phones and snap a photo (or get a random face).
 2. **Answer** the prompts on your phone, privately.
-3. **Vote** on head-to-head matchups, then see who wrote each answer and who voted for it. Rounds 2 and 3 are worth double and triple.
+3. **Vote** on head-to-head matchups, read aloud by a game-show announcer, then see who wrote each answer and who voted for it. Rounds 2 and 3 are worth double and triple.
 4. **Podium** and a crown for the reigning champion. Ties go to sudden death.
 5. **Play again** returns everyone to the lobby to add or delete prompts first.
 
